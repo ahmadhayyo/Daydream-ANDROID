@@ -1,0 +1,130 @@
+package com.hayo.agent
+
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class Voice(private val ctx: Context) {
+    private val main = Handler(Looper.getMainLooper())
+    private var tts: TextToSpeech? = null
+    @Volatile private var ttsReady = false
+    private val pending = HashMap<String, () -> Unit>()
+    private var rec: SpeechRecognizer? = null
+
+    init {
+        tts = TextToSpeech(ctx.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.setLanguage(Locale("ar"))
+                tts?.setSpeechRate(0.95f)
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) { finish(utteranceId) }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) { finish(utteranceId) }
+                })
+                ttsReady = true
+            }
+        }
+    }
+
+    private fun finish(id: String?) {
+        if (id == null) return
+        val cb = synchronized(pending) { pending.remove(id) }
+        if (cb != null) main.post { cb() }
+    }
+
+    fun speak(text: String, done: (() -> Unit)? = null) {
+        if (!ttsReady || text.isBlank()) { if (done != null) main.post { done() }; return }
+        val id = UUID.randomUUID().toString()
+        if (done != null) synchronized(pending) { pending[id] = done }
+        tts?.speak(text, TextToSpeech.QUEUE_ADD, null, id)
+    }
+
+    fun speakAndWait(text: String) {
+        if (text.isBlank()) return
+        val latch = CountDownLatch(1)
+        speak(text) { latch.countDown() }
+        latch.await(40, TimeUnit.SECONDS)
+    }
+
+    fun stopSpeaking() {
+        tts?.stop()
+        synchronized(pending) { pending.clear() }
+    }
+
+    fun listen(onResult: (String?) -> Unit) {
+        main.post {
+            cancelListening()
+            if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { onResult(null); return@post }
+            val r = SpeechRecognizer.createSpeechRecognizer(ctx)
+            rec = r
+            var finished = false
+            r.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    try { ToneGenerator(AudioManager.STREAM_MUSIC, 70).startTone(ToneGenerator.TONE_PROP_BEEP, 120) } catch (_: Exception) {}
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onResults(results: Bundle?) {
+                    if (finished) return
+                    finished = true
+                    val l = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    r.destroy(); rec = null
+                    onResult(l?.firstOrNull())
+                }
+                override fun onError(error: Int) {
+                    if (finished) return
+                    finished = true
+                    r.destroy(); rec = null
+                    onResult(null)
+                }
+            })
+            val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
+            }
+            r.startListening(i)
+        }
+    }
+
+    fun listenBlocking(): String? {
+        var out: String? = null
+        val latch = CountDownLatch(1)
+        listen { out = it; latch.countDown() }
+        latch.await(30, TimeUnit.SECONDS)
+        return out
+    }
+
+    fun cancelListening() {
+        main.post {
+            try { rec?.cancel(); rec?.destroy() } catch (_: Exception) {}
+            rec = null
+        }
+    }
+
+    fun shutdown() {
+        stopSpeaking()
+        tts?.shutdown()
+        cancelListening()
+    }
+}
