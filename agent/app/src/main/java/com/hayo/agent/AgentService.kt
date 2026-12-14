@@ -45,6 +45,7 @@ class AgentService : AccessibilityService() {
     private var wm: WindowManager? = null
     @Volatile private var busy = false
     private val cancel = AtomicBoolean(false)
+    private val memory = ArrayList<String>()
     private val bg = Executors.newSingleThreadExecutor()
 
     override fun onServiceConnected() {
@@ -165,15 +166,19 @@ class AgentService : AccessibilityService() {
             var turns = 0
             while (task != null && !cancel.get() && turns < 12) {
                 turns++
+                val ag = Agent(this, voice, prefs, cancel, ArrayList(memory))
                 try {
-                    Agent(this, voice, prefs, cancel).run(task)
+                    ag.run(task)
                 } catch (e: Exception) {
                     log("agent crash: ${e.message}")
                     voice.speakAndWait("حدث خطأ غير متوقع.")
                 }
+                memory.add("User: $task")
+                if (ag.lastSay.isNotBlank()) memory.add("Assistant: ${ag.lastSay.take(400)}")
+                while (memory.size > 12) memory.removeAt(0)
                 if (cancel.get()) break
                 setBubble("🎧", ORANGE)
-                voice.speakAndWait("هل تريد شيئًا آخر؟")
+                if (!ag.askedQuestion) voice.speakAndWait("هل تريد شيئًا آخر؟")
                 val next = voice.listenBlocking()
                 task = if (next.isNullOrBlank() || isEnd(next)) null else next
                 if (task != null) setBubble("⏳", GREEN)
@@ -302,6 +307,7 @@ class AgentService : AccessibilityService() {
                     p.lineTo(a.optDouble("x2", 0.0).toFloat(), a.optDouble("y2", 0.0).toFloat())
                     if (gesture(p, a.optLong("ms", 350).coerceIn(80, 1500))) "swiped" else "swipe failed"
                 }
+                "termux" -> tools.termux(a.optString("command"), a.optBoolean("visible", false))
                 "open_app" -> openApp(a.optString("app"))
                 "open_url" -> openUrl(a.optString("url"))
                 "wait" -> {

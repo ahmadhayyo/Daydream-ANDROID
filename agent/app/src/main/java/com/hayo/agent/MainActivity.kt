@@ -2,6 +2,9 @@ package com.hayo.agent
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -100,10 +103,19 @@ class MainActivity : Activity() {
         big("٤) صلاحيات الاتصال والرسائل والجهات") {
             val perms = arrayListOf(
                 Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS,
-                Manifest.permission.READ_CONTACTS, Manifest.permission.ANSWER_PHONE_CALLS
+                Manifest.permission.READ_CONTACTS, Manifest.permission.ANSWER_PHONE_CALLS,
+                "com.termux.permission.RUN_COMMAND"
             )
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             requestPermissions(perms.toTypedArray(), 2)
+        }
+        big("٥) تجهيز ترموكس (لابنك)") {
+            val cmd = "mkdir -p ~/.termux && (grep -q allow-external-apps ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps=true' >> ~/.termux/termux.properties); termux-reload-settings; echo done"
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("termux", cmd))
+            Toast.makeText(this, "نُسخ الأمر. الصقه في ترموكس (ضغطة طويلة ثم لصق) ثم اضغط Enter", Toast.LENGTH_LONG).show()
+            val ti = packageManager.getLaunchIntentForPackage("com.termux")
+            if (ti != null) startActivity(ti) else Toast.makeText(this, "ترموكس غير مثبّت", Toast.LENGTH_LONG).show()
         }
         wakeBtn = big("") {
             if (prefs.wake) {
@@ -116,7 +128,7 @@ class MainActivity : Activity() {
             showWake()
         }
 
-        text("٥) التجربة", 20f, true)
+        text("٦) التجربة", 20f, true)
         big("ابدأ الاستماع الآن") {
             val s = AgentService.instance
             if (s != null) s.startListening()

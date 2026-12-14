@@ -48,9 +48,25 @@ class Voice(private val ctx: Context) {
 
     fun speak(text: String, done: (() -> Unit)? = null) {
         if (!ttsReady || text.isBlank()) { if (done != null) main.post { done() }; return }
-        val id = UUID.randomUUID().toString()
-        if (done != null) synchronized(pending) { pending[id] = done }
-        tts?.speak(text, TextToSpeech.QUEUE_ADD, null, id)
+        val parts = chunk(text)
+        for ((i, p) in parts.withIndex()) {
+            val id = UUID.randomUUID().toString()
+            if (done != null && i == parts.lastIndex) synchronized(pending) { pending[id] = done }
+            tts?.speak(p, TextToSpeech.QUEUE_ADD, null, id)
+        }
+    }
+
+    private fun chunk(t: String): List<String> {
+        val sentences = t.split(Regex("(?<=[.!\u061F?\\n])")).map { it.trim() }.filter { it.isNotEmpty() }
+        val out = ArrayList<String>()
+        val cur = StringBuilder()
+        for (s in sentences) {
+            if (cur.length + s.length > 280 && cur.isNotEmpty()) { out.add(cur.toString()); cur.clear() }
+            if (cur.isNotEmpty()) cur.append(' ')
+            cur.append(s)
+        }
+        if (cur.isNotEmpty()) out.add(cur.toString())
+        return if (out.isEmpty()) listOf(t) else out
     }
 
     fun speakAndWait(text: String) {
@@ -65,7 +81,11 @@ class Voice(private val ctx: Context) {
         synchronized(pending) { pending.clear() }
     }
 
-    fun listen(quiet: Boolean = false, onResult: (String?) -> Unit) {
+    var lang: String = "ar-JO"
+
+    fun listen(quiet: Boolean = false, onResult: (String?) -> Unit) = listenIn(quiet, lang, onResult)
+
+    private fun listenIn(quiet: Boolean, lang: String, onResult: (String?) -> Unit) {
         main.post {
             cancelListening()
             if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { onResult(null); return@post }
@@ -93,12 +113,13 @@ class Voice(private val ctx: Context) {
                     if (finished) return
                     finished = true
                     r.destroy(); rec = null
+                    if ((error == 12 || error == 13) && lang != "ar-SA") { listenIn(quiet, "ar-SA", onResult); return }
                     onResult(null)
                 }
             })
             val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)

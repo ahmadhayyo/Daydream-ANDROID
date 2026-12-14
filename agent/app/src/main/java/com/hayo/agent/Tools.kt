@@ -1,6 +1,7 @@
 package com.hayo.agent
 
 import android.Manifest
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,6 +14,8 @@ import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class Tools(private val ctx: Context) {
     private fun has(p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -117,6 +120,40 @@ class Tools(private val ctx: Context) {
             else -> return "bad volume direction"
         }
         return "volume $direction"
+    }
+
+    private var execCounter = 1000
+
+    fun termux(command: String, visible: Boolean): String {
+        if (!has("com.termux.permission.RUN_COMMAND")) {
+            return "Termux permission missing: the family must allow it in the assistant app (step 4) and enable allow-external-apps in Termux (step 5)"
+        }
+        val id = ++execCounter
+        val i = Intent("com.termux.RUN_COMMAND").setClassName("com.termux", "com.termux.app.RunCommandService")
+        i.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
+        i.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-lc", command))
+        i.putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
+        i.putExtra("com.termux.RUN_COMMAND_BACKGROUND", !visible)
+        var latch: CountDownLatch? = null
+        if (visible) {
+            i.putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+        } else {
+            val cb = Intent(ctx, TermuxResultReceiver::class.java).putExtra("exec_id", id)
+            val pi = PendingIntent.getBroadcast(ctx, id, cb, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+            i.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pi)
+            latch = CountDownLatch(1)
+            TermuxResultReceiver.latches[id] = latch
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+        } catch (e: Exception) {
+            return "cannot reach Termux: ${e.message} (is Termux installed, and is allow-external-apps=true set in ~/.termux/termux.properties?)"
+        }
+        if (visible) return "command started in a visible Termux window"
+        latch?.await(90, TimeUnit.SECONDS)
+        val r = TermuxResultReceiver.results.remove(id) ?: "no result: the command is still running or Termux did not answer"
+        TermuxResultReceiver.latches.remove(id)
+        return r
     }
 
     fun answerCall(): String {
