@@ -83,6 +83,7 @@ RULES
             } catch (e: Exception) {
                 voice.speakAndWait("تعذر الاتصال بالذكاء الاصطناعي. تحقق من الإنترنت والمفتاح.")
                 svc.log("LLM error: ${e.message}")
+                svc.toast("خطأ الذكاء الاصطناعي: ${e.message}")
                 return
             }
             if (cancel.get()) return

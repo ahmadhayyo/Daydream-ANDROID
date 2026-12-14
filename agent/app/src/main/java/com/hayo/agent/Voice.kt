@@ -21,13 +21,17 @@ class Voice(private val ctx: Context) {
     private val main = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
+    @Volatile var ttsStatus = "initializing"
+    @Volatile var lastError = 0
     private val pending = HashMap<String, () -> Unit>()
     private var rec: SpeechRecognizer? = null
 
     init {
         tts = TextToSpeech(ctx.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                tts?.setLanguage(Locale("ar"))
+                var lr = tts?.setLanguage(Locale("ar")) ?: -2
+                if (lr < 0) lr = tts?.setLanguage(Locale("ar", "SA")) ?: -2
+                ttsStatus = if (lr >= 0) "OK (Arabic voice available)" else "NO ARABIC VOICE (code $lr): install Arabic voice in Settings > General management > Text-to-speech"
                 tts?.setSpeechRate(0.95f)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
@@ -36,6 +40,8 @@ class Voice(private val ctx: Context) {
                     override fun onError(utteranceId: String?) { finish(utteranceId) }
                 })
                 ttsReady = true
+            } else {
+                ttsStatus = "TTS engine failed to start (status $status)"
             }
         }
     }
@@ -88,7 +94,8 @@ class Voice(private val ctx: Context) {
     private fun listenIn(quiet: Boolean, lang: String, onResult: (String?) -> Unit) {
         main.post {
             cancelListening()
-            if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { onResult(null); return@post }
+            lastError = 0
+            if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { lastError = -2; onResult(null); return@post }
             val r = SpeechRecognizer.createSpeechRecognizer(ctx)
             rec = r
             var finished = false
@@ -112,6 +119,7 @@ class Voice(private val ctx: Context) {
                 override fun onError(error: Int) {
                     if (finished) return
                     finished = true
+                    lastError = error
                     r.destroy(); rec = null
                     if ((error == 12 || error == 13) && lang != "ar-SA") { listenIn(quiet, "ar-SA", onResult); return }
                     onResult(null)

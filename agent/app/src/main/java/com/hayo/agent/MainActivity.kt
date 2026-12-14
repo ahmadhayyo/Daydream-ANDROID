@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -28,6 +29,7 @@ class MainActivity : Activity() {
     private lateinit var modelEdit: EditText
     private lateinit var providerBtn: Button
     private lateinit var wakeBtn: Button
+    private lateinit var diag: TextView
     private var provider = "gemini"
 
     private fun px(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -94,7 +96,7 @@ class MainActivity : Activity() {
         root.addView(modelEdit)
         big("حفظ الإعدادات") {
             prefs.provider = provider
-            prefs.apiKey = keyEdit.text.toString()
+            prefs.apiKey = keyEdit.text.toString().filter { !it.isWhitespace() }
             prefs.model = modelEdit.text.toString()
             Toast.makeText(this, "تم الحفظ", Toast.LENGTH_SHORT).show()
             refresh()
@@ -134,6 +136,44 @@ class MainActivity : Activity() {
             if (s != null) s.startListening()
             else Toast.makeText(this, "فعّل خدمة التحكم أولًا", Toast.LENGTH_LONG).show()
         }
+
+        big("٧) فحص شامل (صوت + تعرّف + اتصال)") {
+            prefs.provider = provider
+            prefs.apiKey = keyEdit.text.toString().filter { !it.isWhitespace() }
+            prefs.model = modelEdit.text.toString().trim()
+            val v = Voice(applicationContext)
+            val sb = StringBuilder()
+            fun show() = runOnUiThread { diag.text = sb.toString() }
+            diag.text = "جارٍ الفحص..."
+            Thread {
+                try {
+                    Thread.sleep(2500)
+                    sb.append("1) Key length: ").append(prefs.apiKey.length).append(" | provider: ").append(prefs.provider)
+                        .append(" | model: ").append(prefs.effectiveModel()).append("\n")
+                    sb.append("2) TTS: ").append(v.ttsStatus).append("\n"); show()
+                    v.speakAndWait("اختبار الصوت. هل تسمعني؟")
+                    val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    sb.append("3) Mic permission: ").append(mic).append(" | recognizer available: ")
+                        .append(SpeechRecognizer.isRecognitionAvailable(this)).append("\n")
+                    sb.append("   >> قل جملة الآن بعد الصفارة\n"); show()
+                    val heard = v.listenBlocking()
+                    sb.append("4) Heard: ").append(heard ?: "(nothing)").append(" | error code: ").append(v.lastError).append("\n"); show()
+                    try {
+                        val r = Llm.ask(prefs, "Reply with JSON only: {\"say\":\"ok\"}", "hello", null)
+                        sb.append("5) AI: OK -> ").append(r.take(80)).append("\n")
+                    } catch (e: Exception) {
+                        sb.append("5) AI ERROR: ").append(e.message).append("\n")
+                    }
+                    sb.append("6) Accessibility service on: ").append(AgentService.instance != null).append("\n")
+                } catch (e: Exception) {
+                    sb.append("diag crash: ").append(e.message).append("\n")
+                }
+                v.shutdown()
+                show()
+            }.start()
+        }
+        diag = text("", 15f, false, 0xFF1B5E20.toInt())
+        diag.setTextIsSelectable(true)
 
         text("كيف تناديه دون لمس الشاشة؟", 20f, true)
         text(

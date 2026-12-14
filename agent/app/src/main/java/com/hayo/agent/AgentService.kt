@@ -21,6 +21,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
@@ -68,6 +69,8 @@ class AgentService : AccessibilityService() {
     }
 
     fun log(m: String) { Log.d("VoiceAgent", m) }
+
+    fun toast(m: String) { main.post { Toast.makeText(this, m, Toast.LENGTH_LONG).show() } }
 
     val tools by lazy { Tools(this) }
 
@@ -151,6 +154,7 @@ class AgentService : AccessibilityService() {
                 if (text.isNullOrBlank()) {
                     busy = false
                     setBubble("🎤", BLUE)
+                    toast("لم يُلتقط كلام (رمز الخطأ ${voice.lastError}). TTS: ${voice.ttsStatus}")
                     voice.speak("لم أسمعك، حاول مرة أخرى.")
                 } else {
                     runTask(text)
@@ -171,6 +175,7 @@ class AgentService : AccessibilityService() {
                     ag.run(task)
                 } catch (e: Exception) {
                     log("agent crash: ${e.message}")
+                    toast("خطأ: ${e.message}")
                     voice.speakAndWait("حدث خطأ غير متوقع.")
                 }
                 memory.add("User: $task")
