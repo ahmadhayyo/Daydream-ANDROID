@@ -21,6 +21,10 @@ class Prefs(ctx: Context) {
         get() = p.getBoolean("shot", true)
         set(v) { p.edit().putBoolean("shot", v).apply() }
 
+    var wake: Boolean
+        get() = p.getBoolean("wake", false)
+        set(v) { p.edit().putBoolean("wake", v).apply() }
+
     fun effectiveModel(): String =
         if (model.isNotEmpty()) model else if (provider == "claude") "claude-sonnet-5" else "gemini-2.5-flash"
 }

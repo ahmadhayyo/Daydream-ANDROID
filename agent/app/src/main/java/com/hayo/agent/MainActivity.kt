@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -23,6 +24,7 @@ class MainActivity : Activity() {
     private lateinit var keyEdit: EditText
     private lateinit var modelEdit: EditText
     private lateinit var providerBtn: Button
+    private lateinit var wakeBtn: Button
     private var provider = "gemini"
 
     private fun px(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -95,7 +97,26 @@ class MainActivity : Activity() {
             refresh()
         }
 
-        text("٤) التجربة", 20f, true)
+        big("٤) صلاحيات الاتصال والرسائل والجهات") {
+            val perms = arrayListOf(
+                Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS,
+                Manifest.permission.READ_CONTACTS, Manifest.permission.ANSWER_PHONE_CALLS
+            )
+            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            requestPermissions(perms.toTypedArray(), 2)
+        }
+        wakeBtn = big("") {
+            if (prefs.wake) {
+                stopService(Intent(this, WakeService::class.java))
+                prefs.wake = false
+            } else {
+                startForegroundService(Intent(this, WakeService::class.java))
+                prefs.wake = true
+            }
+            showWake()
+        }
+
+        text("٥) التجربة", 20f, true)
         big("ابدأ الاستماع الآن") {
             val s = AgentService.instance
             if (s != null) s.startListening()
@@ -104,7 +125,8 @@ class MainActivity : Activity() {
 
         text("كيف تناديه دون لمس الشاشة؟", 20f, true)
         text(
-            "• قل: «هاي غوغل، افتح مساعدي استماع».\n" +
+            "• فعّل «الاستماع الدائم» ثم قل في أي وقت: «يا مساعد، اتصل بفلان» أو «يا مساعد، افتح الخرائط». (يبقى مفعّلًا حتى تُعيد تشغيل الهاتف، ويظهر إشعارًا صغيرًا.)\n" +
+                "• أو قل: «هاي غوغل، افتح مساعدي استماع».\n" +
                 "• أو اجعل ضغطة طويلة على الزر الجانبي تفتح تطبيق «مساعدي · استماع»: الإعدادات ← الميزات المتقدمة ← الزر الجانبي ← الضغط مع الاستمرار ← فتح تطبيق.\n" +
                 "• أو اضغط الدائرة الزرقاء التي تظهر على حافة الشاشة. اضغطها مرة ثانية لإيقاف أي مهمة.\n\n" +
                 "يسألك المساعد دائمًا قبل إرسال رسالة أو اتصال أو شراء أو حذف، فأجبه بـ «نعم» أو «لا».",
@@ -113,6 +135,11 @@ class MainActivity : Activity() {
 
         setContentView(ScrollView(this).apply { addView(root) })
         showProvider()
+        showWake()
+    }
+
+    private fun showWake() {
+        wakeBtn.text = if (prefs.wake) "الاستماع الدائم: مفعّل (اضغط للإيقاف)" else "الاستماع الدائم: متوقف (اضغط للتشغيل)"
     }
 
     private fun showProvider() {

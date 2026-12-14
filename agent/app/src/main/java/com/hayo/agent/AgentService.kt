@@ -68,6 +68,41 @@ class AgentService : AccessibilityService() {
 
     fun log(m: String) { Log.d("VoiceAgent", m) }
 
+    val tools by lazy { Tools(this) }
+
+    fun isBusy(): Boolean = busy
+
+    fun screenSize(): Pair<Int, Int> {
+        val dm = resources.displayMetrics
+        return Pair(dm.widthPixels, dm.heightPixels)
+    }
+
+    fun handleWake(rest: String) {
+        main.post {
+            if (busy) return@post
+            if (prefs.apiKey.isEmpty()) {
+                voice.speak("لم يُدخَل مفتاح الذكاء الاصطناعي بعد.")
+                return@post
+            }
+            busy = true
+            cancel.set(false)
+            if (rest.length > 2) {
+                runTask(rest)
+            } else {
+                setBubble("🎧", ORANGE)
+                voice.listen { text ->
+                    if (text.isNullOrBlank()) { busy = false; setBubble("🎤", BLUE) } else runTask(text)
+                }
+            }
+        }
+    }
+
+    private fun isEnd(t: String): Boolean {
+        val s = t.trim()
+        return s == "لا" || s.startsWith("لا ") || s.startsWith("شكر") || s.contains("انتهيت") || s.contains("كفى") ||
+            s.contains("خلاص") || s.startsWith("توقف") || s.contains("ما في شي") || s.contains("لا شيء")
+    }
+
     private fun addBubble() {
         val w = getSystemService(WINDOW_SERVICE) as WindowManager
         wm = w
@@ -126,11 +161,22 @@ class AgentService : AccessibilityService() {
     private fun runTask(text: String) {
         setBubble("⏳", GREEN)
         bg.execute {
-            try {
-                Agent(this, voice, prefs, cancel).run(text)
-            } catch (e: Exception) {
-                log("agent crash: ${e.message}")
-                voice.speakAndWait("حدث خطأ غير متوقع.")
+            var task: String? = text
+            var turns = 0
+            while (task != null && !cancel.get() && turns < 12) {
+                turns++
+                try {
+                    Agent(this, voice, prefs, cancel).run(task)
+                } catch (e: Exception) {
+                    log("agent crash: ${e.message}")
+                    voice.speakAndWait("حدث خطأ غير متوقع.")
+                }
+                if (cancel.get()) break
+                setBubble("🎧", ORANGE)
+                voice.speakAndWait("هل تريد شيئًا آخر؟")
+                val next = voice.listenBlocking()
+                task = if (next.isNullOrBlank() || isEnd(next)) null else next
+                if (task != null) setBubble("⏳", GREEN)
             }
             busy = false
             setBubble("🎤", BLUE)
@@ -234,6 +280,28 @@ class AgentService : AccessibilityService() {
                 "home" -> { performGlobalAction(GLOBAL_ACTION_HOME); "home" }
                 "recents" -> { performGlobalAction(GLOBAL_ACTION_RECENTS); "recents" }
                 "notifications" -> { performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); "notifications" }
+                "call" -> tools.call(a.optString("contact"))
+                "sms" -> tools.sms(a.optString("contact"), a.optString("text"))
+                "navigate" -> tools.navigate(a.optString("destination"))
+                "web_search" -> tools.webSearch(a.optString("query"))
+                "youtube" -> tools.youtube(a.optString("query"))
+                "set_alarm" -> tools.alarm(a.optInt("hour", 7), a.optInt("minute", 0), a.optString("label", ""))
+                "set_timer" -> tools.timer(a.optInt("seconds", 60), a.optString("label", ""))
+                "flashlight" -> tools.flashlight(a.optBoolean("on", true))
+                "volume" -> tools.volume(a.optString("direction", "up"), a.optInt("level", 50))
+                "answer_call" -> tools.answerCall()
+                "end_call" -> tools.endCall()
+                "tap_xy" -> {
+                    val p = Path()
+                    p.moveTo(a.optDouble("x", 0.0).toFloat(), a.optDouble("y", 0.0).toFloat())
+                    if (gesture(p, 60)) "tapped xy" else "tap_xy failed"
+                }
+                "swipe" -> {
+                    val p = Path()
+                    p.moveTo(a.optDouble("x", 0.0).toFloat(), a.optDouble("y", 0.0).toFloat())
+                    p.lineTo(a.optDouble("x2", 0.0).toFloat(), a.optDouble("y2", 0.0).toFloat())
+                    if (gesture(p, a.optLong("ms", 350).coerceIn(80, 1500))) "swiped" else "swipe failed"
+                }
                 "open_app" -> openApp(a.optString("app"))
                 "open_url" -> openUrl(a.optString("url"))
                 "wait" -> {

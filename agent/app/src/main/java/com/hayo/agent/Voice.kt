@@ -65,7 +65,7 @@ class Voice(private val ctx: Context) {
         synchronized(pending) { pending.clear() }
     }
 
-    fun listen(onResult: (String?) -> Unit) {
+    fun listen(quiet: Boolean = false, onResult: (String?) -> Unit) {
         main.post {
             cancelListening()
             if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { onResult(null); return@post }
@@ -74,7 +74,7 @@ class Voice(private val ctx: Context) {
             var finished = false
             r.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    try { ToneGenerator(AudioManager.STREAM_MUSIC, 70).startTone(ToneGenerator.TONE_PROP_BEEP, 120) } catch (_: Exception) {}
+                    if (!quiet) try { ToneGenerator(AudioManager.STREAM_MUSIC, 70).startTone(ToneGenerator.TONE_PROP_BEEP, 120) } catch (_: Exception) {}
                 }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
