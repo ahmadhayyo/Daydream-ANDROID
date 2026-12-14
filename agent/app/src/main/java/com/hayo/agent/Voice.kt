@@ -1,13 +1,16 @@
 package com.hayo.agent
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
@@ -25,6 +28,8 @@ class Voice(private val ctx: Context) {
     @Volatile var lastError = 0
     private val pending = HashMap<String, () -> Unit>()
     private var rec: SpeechRecognizer? = null
+    private val sp = ctx.getSharedPreferences("voice", Context.MODE_PRIVATE)
+    private val traceBuf = StringBuilder()
 
     init {
         tts = TextToSpeech(ctx.applicationContext) { status ->
@@ -63,7 +68,7 @@ class Voice(private val ctx: Context) {
     }
 
     private fun chunk(t: String): List<String> {
-        val sentences = t.split(Regex("(?<=[.!\u061F?\\n])")).map { it.trim() }.filter { it.isNotEmpty() }
+        val sentences = t.split(Regex("(?<=[.!؟?\\n])")).map { it.trim() }.filter { it.isNotEmpty() }
         val out = ArrayList<String>()
         val cur = StringBuilder()
         for (s in sentences) {
@@ -87,68 +92,182 @@ class Voice(private val ctx: Context) {
         synchronized(pending) { pending.clear() }
     }
 
-    var lang: String = "ar-JO"
+    // ---------------- speech recognition with engine fallback ----------------
 
-    fun listen(quiet: Boolean = false, onResult: (String?) -> Unit) = listenIn(quiet, lang, onResult)
+    private class Eng(val name: String, val comp: ComponentName?, val onDevice: Boolean = false)
 
-    private fun listenIn(quiet: Boolean, lang: String, onResult: (String?) -> Unit) {
-        main.post {
-            cancelListening()
-            lastError = 0
-            if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { lastError = -2; onResult(null); return@post }
-            val r = SpeechRecognizer.createSpeechRecognizer(ctx)
-            rec = r
-            var finished = false
-            r.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    if (!quiet) try { ToneGenerator(AudioManager.STREAM_MUSIC, 70).startTone(ToneGenerator.TONE_PROP_BEEP, 120) } catch (_: Exception) {}
-                }
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onPartialResults(partialResults: Bundle?) {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-                override fun onResults(results: Bundle?) {
-                    if (finished) return
-                    finished = true
-                    val l = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    r.destroy(); rec = null
-                    onResult(l?.firstOrNull())
-                }
-                override fun onError(error: Int) {
-                    if (finished) return
-                    finished = true
-                    lastError = error
-                    r.destroy(); rec = null
-                    if ((error == 12 || error == 13) && lang != "ar-SA") { listenIn(quiet, "ar-SA", onResult); return }
-                    onResult(null)
-                }
-            })
-            val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-            }
-            r.startListening(i)
+    private val engines: List<Eng> by lazy {
+        val out = ArrayList<Eng>()
+        val comps = try {
+            ctx.packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+                .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }
+        } catch (_: Exception) { emptyList() }
+        comps.filter { it.packageName.startsWith("com.google") }.forEach { out.add(Eng(it.flattenToShortString(), it)) }
+        out.add(Eng("system-default", null))
+        if (Build.VERSION.SDK_INT >= 33) {
+            try { if (SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)) out.add(Eng("on-device", null, true)) } catch (_: Exception) {}
         }
+        comps.filter { !it.packageName.startsWith("com.google") }.forEach { out.add(Eng(it.flattenToShortString(), it)) }
+        out
+    }
+
+    fun engineNames(): String = engines.joinToString(" | ") { it.name }
+
+    fun trace(): String = synchronized(traceBuf) { traceBuf.toString() }
+
+    private fun tr(m: String) {
+        synchronized(traceBuf) {
+            traceBuf.append(m).append('\n')
+            if (traceBuf.length > 3000) traceBuf.delete(0, traceBuf.length - 3000)
+        }
+    }
+
+    private fun preferredIndex(): Int {
+        val n = sp.getString("engine", null) ?: return 0
+        val i = engines.indexOfFirst { it.name == n }
+        return if (i < 0) 0 else i
+    }
+
+    private fun confirmed(): Boolean = sp.getString("engine", null) != null
+
+    var lang: String
+        get() = sp.getString("lang", "ar-JO") ?: "ar-JO"
+        set(v) { sp.edit().putString("lang", v).apply() }
+
+    @Volatile private var session = 0
+
+    fun listen(quiet: Boolean = false, onResult: (String?) -> Unit) {
+        lastError = 0
+        val g = ++session
+        main.post { if (g == session) listenIn(quiet, lang, onResult, preferredIndex(), 0, g) }
+    }
+
+    private fun destroyRec() {
+        try { rec?.cancel() } catch (_: Exception) {}
+        try { rec?.destroy() } catch (_: Exception) {}
+        rec = null
+    }
+
+    // runs on main thread
+    private fun listenIn(quiet: Boolean, lng: String, onResult: (String?) -> Unit, idx: Int, tried: Int, g: Int) {
+        if (g != session) return
+        destroyRec()
+        if (tried >= engines.size || engines.isEmpty()) {
+            if (lastError == 0) lastError = -1
+            tr("all engines failed")
+            onResult(null)
+            return
+        }
+        val i = idx % engines.size
+        val e = engines[i]
+        val r = try {
+            when {
+                e.onDevice && Build.VERSION.SDK_INT >= 31 -> SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+                e.comp != null -> SpeechRecognizer.createSpeechRecognizer(ctx, e.comp)
+                else -> SpeechRecognizer.createSpeechRecognizer(ctx)
+            }
+        } catch (ex: Exception) {
+            tr("${e.name}: create failed ${ex.message}")
+            listenIn(quiet, lng, onResult, i + 1, tried + 1, g)
+            return
+        }
+        rec = r
+        var finished = false
+        var ready = false
+        tr("try ${e.name} lang=$lng")
+
+        fun next(code: Int, why: String) {
+            if (finished || g != session) return
+            finished = true
+            lastError = code
+            tr("${e.name}: $why")
+            try { r.cancel(); r.destroy() } catch (_: Exception) {}
+            if (rec === r) rec = null
+            listenIn(quiet, lng, onResult, i + 1, tried + 1, g)
+        }
+
+        fun done(text: String?) {
+            if (finished || g != session) return
+            finished = true
+            try { r.destroy() } catch (_: Exception) {}
+            if (rec === r) rec = null
+            if (!text.isNullOrBlank()) {
+                sp.edit().putString("engine", e.name).apply()
+                if (lng != lang) lang = lng
+                tr("${e.name}: OK")
+            }
+            onResult(text)
+        }
+
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                ready = true
+                tr("${e.name}: ready")
+                if (!quiet) try { ToneGenerator(AudioManager.STREAM_MUSIC, 70).startTone(ToneGenerator.TONE_PROP_BEEP, 120) } catch (_: Exception) {}
+            }
+            override fun onBeginningOfSpeech() { tr("${e.name}: speech began") }
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { tr("${e.name}: speech ended") }
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onResults(results: Bundle?) {
+                if (finished) return
+                val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (t.isNullOrBlank()) {
+                    if (!confirmed()) next(-3, "empty result") else { lastError = 7; done(null) }
+                } else done(t)
+            }
+            override fun onError(error: Int) {
+                if (finished) return
+                if ((error == 12 || error == 13) && lng != "ar-SA") {
+                    finished = true
+                    tr("${e.name}: language $lng unsupported, trying ar-SA")
+                    try { r.destroy() } catch (_: Exception) {}
+                    if (rec === r) rec = null
+                    listenIn(quiet, "ar-SA", onResult, i, tried, g)
+                    return
+                }
+                if ((error == 6 || error == 7) && confirmed()) {
+                    lastError = error
+                    tr("${e.name}: no speech (error $error)")
+                    done(null)
+                    return
+                }
+                next(error, "error $error")
+            }
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lng)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lng)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
+        }
+        try {
+            r.startListening(intent)
+        } catch (ex: Exception) {
+            next(-5, "start failed ${ex.message}")
+            return
+        }
+        main.postDelayed({ if (!finished && !ready) next(-1, "not ready after 6s") }, 6000)
+        main.postDelayed({ if (!finished) next(-4, "no answer after 25s") }, 25000)
     }
 
     fun listenBlocking(): String? {
         var out: String? = null
         val latch = CountDownLatch(1)
         listen { out = it; latch.countDown() }
-        latch.await(30, TimeUnit.SECONDS)
+        latch.await(120, TimeUnit.SECONDS)
         return out
     }
 
     fun cancelListening() {
-        main.post {
-            try { rec?.cancel(); rec?.destroy() } catch (_: Exception) {}
-            rec = null
-        }
+        session++
+        main.post { destroyRec() }
     }
 
     fun shutdown() {

@@ -157,7 +157,9 @@ class MainActivity : Activity() {
                         .append(SpeechRecognizer.isRecognitionAvailable(this)).append("\n")
                     sb.append("   >> قل جملة الآن بعد الصفارة\n"); show()
                     val heard = v.listenBlocking()
-                    sb.append("4) Heard: ").append(heard ?: "(nothing)").append(" | error code: ").append(v.lastError).append("\n"); show()
+                    sb.append("4) Heard: ").append(heard ?: "(nothing)").append(" | error code: ").append(v.lastError).append("\n")
+                    sb.append("   engines: ").append(v.engineNames()).append("\n")
+                    sb.append("   trace:\n").append(v.trace()).append("\n"); show()
                     try {
                         val r = Llm.ask(prefs, "Reply with JSON only: {\"say\":\"ok\"}", "hello", null)
                         sb.append("5) AI: OK -> ").append(r.take(80)).append("\n")
